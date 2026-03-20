@@ -48,6 +48,7 @@ defmodule Cluster.Strategy.Kubernetes do
   Available values:
 
   + `:endpoints` (default)
+  + `:endpoint_slices`
   + `:pods`
 
   #### :endpoints
@@ -60,6 +61,22 @@ defmodule Cluster.Strategy.Kubernetes do
 
   Then, this strategy will fetch the addresses of all endpoints with that label and attempt to
   connect.
+
+  > **Note**: The Endpoints API is deprecated in Kubernetes 1.33. For clusters running
+  > Kubernetes 1.33+, use `:endpoint_slices` instead.
+
+  #### :endpoint_slices
+
+  When setting this value, this strategy will lookup IP from endpoint slices using the
+  `discovery.k8s.io/v1` API. This is the recommended mode for Kubernetes 1.33+ clusters
+  where the legacy Endpoints API is deprecated.
+
+  In order for your endpoint slices to be found they should be returned when you run:
+
+      kubectl get endpointslices -l app=myapp
+
+  Then, this strategy will fetch the addresses of all endpoint slices with that label and
+  attempt to connect.
 
   #### :pods
 
@@ -400,6 +417,9 @@ defmodule Cluster.Strategy.Kubernetes do
             :endpoints ->
               "api/v1/namespaces/#{namespace}/endpoints?#{query_params}"
 
+            :endpoint_slices ->
+              "apis/discovery.k8s.io/v1/namespaces/#{namespace}/endpointslices?#{query_params}"
+
             :pods ->
               "api/v1/namespaces/#{namespace}/pods?#{query_params}"
           end
@@ -473,6 +493,35 @@ defmodule Cluster.Strategy.Kubernetes do
                   Enum.map(addresses, fn %{"ip" => ip, "targetRef" => %{"namespace" => namespace}} =
                                            address ->
                     %{ip: ip, namespace: namespace, hostname: address["hostname"]}
+                  end)
+
+                _ ->
+                  []
+              end)
+
+            acc ++ addrs
+
+          _, acc ->
+            acc
+        end)
+
+      _ ->
+        []
+    end
+  end
+
+  defp parse_response(:endpoint_slices, resp) do
+    case resp do
+      %{"items" => items} when is_list(items) ->
+        Enum.reduce(items, [], fn
+          %{"endpoints" => endpoints} = _slice, acc when is_list(endpoints) ->
+            addrs =
+              Enum.flat_map(endpoints, fn
+                %{"addresses" => addresses, "targetRef" => %{"namespace" => namespace}} =
+                    endpoint
+                when is_list(addresses) ->
+                  Enum.map(addresses, fn ip ->
+                    %{ip: ip, namespace: namespace, hostname: endpoint["hostname"]}
                   end)
 
                 _ ->
